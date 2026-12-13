@@ -1,0 +1,136 @@
+{
+  "name": {
+    "zh-CN": "CPU 抢占监控 (Steal)",
+    "zh_CN": "CPU 抢占监控 (Steal)",
+    "en": "CPU Steal Monitor"
+  },
+  "short": "cpu-steal",
+  "version": "0.1.0",
+  "description": {
+    "zh-CN": "接收并存储各节点由 komari-steal-agent 上报的 CPU 抢占（st）指标与历史曲线，并提供统一 REST API 供前端主题（如 winter-trio）自动探测展示。",
+    "zh_CN": "接收并存储各节点由 komari-steal-agent 上报的 CPU 抢占（st）指标与历史曲线，并提供统一 REST API 供前端主题（如 winter-trio）自动探测展示。",
+    "en": "Ingests, stores, and serves per-node CPU Steal (st) metrics and history reported by komari-steal-agent via standard REST APIs for compatible themes such as winter-trio."
+  },
+  "author": "Rem-nm",
+  "license": "MIT",
+  "repository": "https://github.com/Rem-nm/komari-plugin-cpu-steal",
+  "komari": ">=1.5.0",
+  "permissions": {
+    "node": true,
+    "allowHooks": false,
+    "allowRoutes": true,
+    "timeout": 10
+  },
+  "configuration": {
+    "type": "managed",
+    "data": [
+      {
+        "name": {
+          "zh-CN": "<div style=\"margin:0 0 12px 0;padding:12px 16px;background:rgba(15,23,42,0.05);border-left:4px solid #0f766e;border-radius:4px;font-size:13px;line-height:1.6;\"><b>使用说明</b>：先在下方设置一个随机 <b>上报鉴权密钥 (ingest_token)</b> 并保存，然后在各台 Linux VPS 上部署轻量 Rust 采集端 <code>komari-steal-agent</code> 指向本站即可。前端主题（如 <code>winter-trio</code>）会自动探测 <code>/api/plugin/cpu-steal/v1/summary</code> 并展示 ST 数值与独立曲线。</div>",
+          "zh_CN": "<div style=\"margin:0 0 12px 0;padding:12px 16px;background:rgba(15,23,42,0.05);border-left:4px solid #0f766e;border-radius:4px;font-size:13px;line-height:1.6;\"><b>使用说明</b>：先在下方设置一个随机 <b>上报鉴权密钥 (ingest_token)</b> 并保存，然后在各台 Linux VPS 上部署轻量 Rust 采集端 <code>komari-steal-agent</code> 指向本站即可。前端主题（如 <code>winter-trio</code>）会自动探测 <code>/api/plugin/cpu-steal/v1/summary</code> 并展示 ST 数值与独立曲线。</div>",
+          "en": "<div style=\"margin:0 0 12px 0;padding:12px 16px;background:rgba(15,23,42,0.05);border-left:4px solid #0f766e;border-radius:4px;font-size:13px;line-height:1.6;\"><b>Quick Start</b>: Configure a strong random <b>Ingest Token</b> below and save, then deploy the lightweight Rust collector <code>komari-steal-agent</code> on your Linux VPS nodes. Compatible themes (e.g. <code>winter-trio</code>) auto-detect <code>/api/plugin/cpu-steal/v1/summary</code>.</div>"
+        },
+        "type": "textbox"
+      },
+      {
+        "key": "ingest_token",
+        "name": {
+          "zh-CN": "上报鉴权密钥 (Ingest Token)",
+          "zh_CN": "上报鉴权密钥 (Ingest Token)",
+          "en": "Ingest Token"
+        },
+        "type": "string",
+        "default": "",
+        "help": "必填。Agent 通过 Authorization: Bearer <token> 上报；留空时拒绝所有上报请求。"
+      },
+      {
+        "key": "retention_hours",
+        "name": {
+          "zh-CN": "历史数据保留时长（小时）",
+          "zh_CN": "历史数据保留时长（小时）",
+          "en": "History Retention (hours)"
+        },
+        "type": "number",
+        "default": 72,
+        "help": "有效范围 1–720 小时（默认 72 小时，即 3 天）。"
+      },
+      {
+        "key": "stale_seconds",
+        "name": {
+          "zh-CN": "节点超时判定（秒）",
+          "zh_CN": "节点超时判定（秒）",
+          "en": "Stale Threshold (seconds)"
+        },
+        "type": "number",
+        "default": 120,
+        "help": "超过该秒数未收到新上报则标记为过期（有效范围 15–3600 秒）。"
+      },
+      {
+        "key": "min_report_interval_seconds",
+        "name": {
+          "zh-CN": "单节点最小上报间隔（秒）",
+          "zh_CN": "单节点最小上报间隔（秒）",
+          "en": "Min Report Interval (seconds)"
+        },
+        "type": "number",
+        "default": 5,
+        "help": "用于防止高频误报撑爆磁盘（有效范围 1–300 秒）。"
+      },
+      {
+        "key": "warn_threshold",
+        "name": {
+          "zh-CN": "轻度抢占阈值 (%)",
+          "zh_CN": "轻度抢占阈值 (%)",
+          "en": "Warning Threshold (%)"
+        },
+        "type": "number",
+        "default": 2,
+        "help": "实时 st >= 此值时标记为 warn（默认 2%）。"
+      },
+      {
+        "key": "high_threshold",
+        "name": {
+          "zh-CN": "严重超售阈值 (%)",
+          "zh_CN": "严重超售阈值 (%)",
+          "en": "High Threshold (%)"
+        },
+        "type": "number",
+        "default": 5,
+        "help": "实时 st >= 此值时标记为 high（默认 5%）。"
+      },
+      {
+        "key": "active_warn_threshold",
+        "name": {
+          "zh-CN": "活跃抢占比轻度阈值 (%)",
+          "zh_CN": "活跃抢占比轻度阈值 (%)",
+          "en": "Active Share Warning (%)"
+        },
+        "type": "number",
+        "default": 15,
+        "help": "当总 CPU >= 1% 且 st 占活跃时间 >= 此值时标记为 warn（默认 15%）。"
+      },
+      {
+        "key": "active_high_threshold",
+        "name": {
+          "zh-CN": "活跃抢占比严重阈值 (%)",
+          "zh_CN": "活跃抢占比严重阈值 (%)",
+          "en": "Active Share High (%)"
+        },
+        "type": "number",
+        "default": 25,
+        "help": "当总 CPU >= 1% 且 st 占活跃时间 >= 此值时标记为 high（默认 25%）。"
+      },
+      {
+        "key": "alias_map",
+        "name": {
+          "zh-CN": "节点别名映射（可选）",
+          "zh_CN": "节点别名映射（可选）",
+          "en": "Node Alias Map (optional)"
+        },
+        "type": "string",
+        "default": "",
+        "help": "可选。每行一条 alias=uuid（或逗号/分号分隔），供未显式配置 UUID 的 Agent 自动映射到 Komari 节点 UUID。"
+      }
+    ]
+  }
+}
