@@ -1,6 +1,6 @@
 {
   "name": "komari-plugin-cpu-steal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Komari Monitor plugin for ingesting, storing, and serving per-node CPU Steal (st) metrics",
   "private": true,
   "scripts": {

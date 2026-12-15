@@ -5,7 +5,7 @@
     "en": "CPU Steal Monitor"
   },
   "short": "cpu-steal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": {
     "zh-CN": "接收并存储各节点由 komari-steal-agent 上报的 CPU 抢占（st）指标与历史曲线，并提供统一 REST API 供前端主题（如 winter-trio）自动探测展示。",
     "zh_CN": "接收并存储各节点由 komari-steal-agent 上报的 CPU 抢占（st）指标与历史曲线，并提供统一 REST API 供前端主题（如 winter-trio）自动探测展示。",
