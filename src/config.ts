@@ -3,6 +3,8 @@ export interface PluginConfig {
   retentionHours: number;
   staleSeconds: number;
   minReportIntervalSeconds: number;
+  maxNodes: number;
+  maxReportsPerSecond: number;
   warnThreshold: number;
   highThreshold: number;
   activeWarnThreshold: number;
@@ -71,6 +73,8 @@ export function parsePluginConfig(raw: Record<string, unknown> | null | undefine
     retentionHours: Math.round(clampNumber(src.retention_hours, 72, 1, 720)),
     staleSeconds: Math.round(clampNumber(src.stale_seconds, 120, 15, 3600)),
     minReportIntervalSeconds: Math.round(clampNumber(src.min_report_interval_seconds, 5, 1, 300)),
+    maxNodes: Math.round(clampNumber(src.max_nodes, 500, 1, 10000)),
+    maxReportsPerSecond: Math.round(clampNumber(src.max_reports_per_second, 500, 1, 10000)),
     warnThreshold,
     highThreshold,
     activeWarnThreshold,

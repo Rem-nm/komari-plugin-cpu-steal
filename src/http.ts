@@ -132,49 +132,46 @@ export function sendJson(
   }
 }
 
-export async function readJsonBody(req: KomariRequest): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
-  if (req?.body !== undefined && req.body !== null) {
-    if (typeof req.body === "string") {
-      if (Buffer.byteLength(req.body, "utf8") > MAX_BODY_BYTES) {
-        return { ok: false, status: 413, error: "Payload too large" };
-      }
-      try {
-        return { ok: true, data: JSON.parse(req.body) };
-      } catch {
-        return { ok: false, status: 400, error: "Invalid JSON body" };
-      }
-    }
-    if (req.body instanceof Uint8Array || Buffer.isBuffer(req.body)) {
-      if (req.body.byteLength > MAX_BODY_BYTES) {
-        return { ok: false, status: 413, error: "Payload too large" };
-      }
-      try {
-        return { ok: true, data: JSON.parse(Buffer.from(req.body).toString("utf8")) };
-      } catch {
-        return { ok: false, status: 400, error: "Invalid JSON body" };
-      }
-    }
-    if (typeof req.body === "object") {
-      return { ok: true, data: req.body };
-    }
-  }
+type BodyResult = { ok: true; data: unknown } | { ok: false; status: number; error: string };
 
-  if (req?.rawBody !== undefined && req.rawBody !== null) {
-    const str = typeof req.rawBody === "string" ? req.rawBody : Buffer.from(req.rawBody).toString("utf8");
-    if (Buffer.byteLength(str, "utf8") > MAX_BODY_BYTES) {
-      return { ok: false, status: 413, error: "Payload too large" };
-    }
-    try {
-      return { ok: true, data: JSON.parse(str) };
-    } catch {
-      return { ok: false, status: 400, error: "Invalid JSON rawBody" };
-    }
-  }
+const tooLarge = { ok: false, status: 413, error: "Payload too large" } as const;
 
-  if (typeof req?.json === "function") {
+function byteLength(body: string | Uint8Array): number {
+  return typeof body === "string" ? Buffer.byteLength(body, "utf8") : body.byteLength;
+}
+
+function parseBody(body: string | Uint8Array): BodyResult {
+  if (byteLength(body) > MAX_BODY_BYTES) return tooLarge;
+  try {
+    const text = typeof body === "string" ? body : Buffer.from(body).toString("utf8");
+    return { ok: true, data: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON body" };
+  }
+}
+
+function checkParsedBody(value: unknown): BodyResult {
+  try {
+    // Use the same JSON representation for size validation and ingestion.
+    const text = JSON.stringify(value);
+    if (text !== undefined) return parseBody(text);
+  } catch {
+    // Cyclic objects and other non-JSON values cannot be measured.
+  }
+  return { ok: false, status: 400, error: "Invalid JSON body" };
+}
+
+export async function readJsonBody(req: KomariRequest): Promise<BodyResult> {
+  if (Number(getHeader(req, "Content-Length")) > MAX_BODY_BYTES) return tooLarge;
+  const { body, rawBody } = req;
+  if (rawBody != null && byteLength(rawBody) > MAX_BODY_BYTES) return tooLarge;
+  if (typeof body === "string" || body instanceof Uint8Array) return parseBody(body);
+  if (body !== null && typeof body === "object") return checkParsedBody(body);
+  if (rawBody != null) return parseBody(rawBody);
+
+  if (typeof req.json === "function") {
     try {
-      const parsed = await req.json();
-      return { ok: true, data: parsed };
+      return checkParsedBody(await req.json());
     } catch {
       return { ok: false, status: 400, error: "Failed reading JSON body" };
     }
@@ -187,28 +184,20 @@ export async function readJsonBody(req: KomariRequest): Promise<{ ok: true; data
       let done = false;
       req.on!("data", (chunk: unknown) => {
         if (done) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk ?? ""), "utf8");
-        total += buf.length;
+        const data = chunk instanceof Uint8Array ? chunk : String(chunk ?? "");
+        const length = byteLength(data);
+        total += length;
         if (total > MAX_BODY_BYTES) {
           done = true;
-          resolve({ ok: false, status: 413, error: "Payload too large" });
+          resolve(tooLarge);
           return;
         }
-        chunks.push(buf);
+        if (length > 0) chunks.push(Buffer.from(data));
       });
       req.on!("end", () => {
         if (done) return;
         done = true;
-        try {
-          const text = Buffer.concat(chunks).toString("utf8").trim();
-          if (!text) {
-            resolve({ ok: false, status: 400, error: "Empty request body" });
-            return;
-          }
-          resolve({ ok: true, data: JSON.parse(text) });
-        } catch {
-          resolve({ ok: false, status: 400, error: "Invalid JSON stream body" });
-        }
+        resolve(parseBody(Buffer.concat(chunks)));
       });
       req.on!("error", () => {
         if (done) return;
@@ -229,6 +218,10 @@ export function registerRoutes(
   if (typeof server?.route !== "function") {
     throw new Error("[CPU-STEAL] server.route is unavailable");
   }
+
+  // One fixed one-second window shared by all authenticated reporters.
+  let windowStart = 0;
+  let reportCount = 0;
 
   // POST /api/plugin/cpu-steal/v1/report
   server.route("POST", "/api/plugin/cpu-steal/v1/report", async (req, res) => {
@@ -251,6 +244,17 @@ export function registerRoutes(
           return;
         }
       }
+
+      const now = Date.now();
+      if (now - windowStart >= 1000 || now < windowStart) {
+        windowStart = now;
+        reportCount = 0;
+      }
+      if (reportCount >= cfg.maxReportsPerSecond) {
+        sendJson(res, 429, { error: "Global report rate limit exceeded" }, { "Retry-After": "1" });
+        return;
+      }
+      reportCount += 1;
 
       const parsed = await readJsonBody(req);
       if (!parsed.ok) {

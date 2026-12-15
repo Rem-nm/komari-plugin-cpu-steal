@@ -24,6 +24,18 @@ Komari Monitor (`>= 1.5.0`) plugin for ingesting, storing, and serving per-node 
 | `GET` | `/api/plugin/cpu-steal/v1/history?uuid=<id>&hours=24` | Public read-only | Bucketed `st` time series (mean + peak band) |
 | `GET` | `/api/plugin/cpu-steal/v1/health` | Admin only | Plugin health & storage status |
 
+### Report limits
+
+| Plugin setting | Default | Range | Scope |
+| :--- | ---: | :--- | :--- |
+| `max_nodes` | 500 | 1–10000 | Nodes in memory or with retained history |
+| `max_reports_per_second` | 500 | 1–10000 | Authenticated requests across all nodes per plugin instance, in fixed one-second windows |
+| `min_report_interval_seconds` | 5 | 1–300 | Minimum interval between accepted reports for a single node |
+
+At capacity, new nodes receive HTTP 429. Tracked nodes can continue reporting within the rate limits. Retained history still occupies a slot after restart, even if the last sample is older than 24 hours. Startup and hourly compaction release expired slots. Lowering the cap preserves retained history and limits how many nodes are restored into memory on restart. The admin health endpoint reports `occupiedSlots`, `maxNodes` and `maxReportsPerSecond`.
+
+Rate limits return HTTP 429. The global limit applies before body parsing and includes a `Retry-After` header. Reports over 4096 bytes return HTTP 413. For already parsed JSON, the plugin measures the UTF-8 bytes of the serialized value and checks the raw size when available.
+
 ## Development
 
 ```bash

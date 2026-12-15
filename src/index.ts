@@ -66,18 +66,17 @@ export async function load(): Promise<void> {
 
   const store = new StealStore(storagePath);
   storeInstance = store;
-  const writable = store.init();
+  const writable = store.init(initialCfg);
   if (!writable) {
     console.error(`[CPU-STEAL] Storage path is not writable: ${storagePath}`);
   }
 
   registerRoutes(server, store, getConfig);
 
-  store.compact(initialCfg.retentionHours);
   compactionTimer = setInterval(async () => {
     try {
       const cfg = await getConfig(false);
-      store.compact(cfg.retentionHours);
+      store.compact(cfg);
     } catch (err) {
       console.error("[CPU-STEAL] Periodic compaction error:", err);
     }

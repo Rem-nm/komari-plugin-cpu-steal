@@ -77,6 +77,28 @@
         "help": "用于防止高频误报撑爆磁盘（有效范围 1–300 秒）。"
       },
       {
+        "key": "max_nodes",
+        "name": {
+          "zh-CN": "最大节点数",
+          "zh_CN": "最大节点数",
+          "en": "Maximum Nodes"
+        },
+        "type": "number",
+        "default": 500,
+        "help": "保留期内的节点也占用名额。达到上限后拒绝新增节点（有效范围 1–10000）。"
+      },
+      {
+        "key": "max_reports_per_second",
+        "name": {
+          "zh-CN": "全局每秒上报请求上限",
+          "zh_CN": "全局每秒上报请求上限",
+          "en": "Global Report Requests per Second"
+        },
+        "type": "number",
+        "default": 500,
+        "help": "同一插件实例的所有节点共享上限，按鉴权通过的请求计数（有效范围 1–10000）。"
+      },
+      {
         "key": "warn_threshold",
         "name": {
           "zh-CN": "轻度抢占阈值 (%)",

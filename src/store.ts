@@ -131,6 +131,8 @@ export class StealStore {
   private latest = new Map<string, LatestNodeSnapshot>();
   private recent24h = new Map<string, StoredSample[]>();
   private lastAcceptedAt = new Map<string, number>();
+  // Retained files outside the in-memory summary still occupy node slots.
+  private diskOnlyNodes: Set<string> | null = new Set();
   private writable = false;
 
   constructor(storageDir: string) {
@@ -139,14 +141,14 @@ export class StealStore {
     this.startedAt = new Date().toISOString();
   }
 
-  init(): boolean {
+  init(cfg: PluginConfig): boolean {
     try {
       fs.mkdirSync(this.historyDir, { recursive: true });
       const probe = path.join(this.storageDir, ".write-probe");
       fs.writeFileSync(probe, String(Date.now()), "utf8");
       fs.unlinkSync(probe);
       this.writable = true;
-      this.loadRecentFromDisk();
+      this.compact(cfg);
     } catch (err) {
       console.error("[CPU-STEAL] Storage init failed:", err);
       this.writable = false;
@@ -162,46 +164,32 @@ export class StealStore {
     return path.join(this.historyDir, `${nodeId}.jsonl`);
   }
 
-  private loadRecentFromDisk(): void {
-    const cutoff24h = Date.now() - DAY_MS;
-    let entries: string[];
-    try {
-      entries = fs.readdirSync(this.historyDir);
-    } catch {
-      return;
-    }
-    for (const file of entries) {
-      if (!file.endsWith(".jsonl")) continue;
-      const nodeId = file.slice(0, -".jsonl".length);
-      if (!isValidNodeId(nodeId)) continue;
-      const fullPath = path.join(this.historyDir, file);
-      const samples = this.readSamplesFromFile(fullPath, cutoff24h);
-      if (samples.length === 0) continue;
-      const trimmed = samples.slice(-MAX_MEM_SAMPLES_PER_NODE);
-      this.recent24h.set(nodeId, trimmed);
-      const last = trimmed[trimmed.length - 1];
-      this.latest.set(nodeId, {
-        uuid: nodeId,
-        name: nodeId,
-        ts: last.ts,
-        steal_pct: last.st,
-        total_used_pct: last.cpu,
-        steal_of_active_pct: last.act,
-        boot_steal_pct: last.bst,
-        boot_steal_of_active_pct: last.bact,
-        cores: 0,
-        interval_sec: 0,
-        agent_version: "",
-      });
-    }
+  private restoreNode(nodeId: string, samples: StoredSample[], cutoff24h: number): void {
+    const last = samples[samples.length - 1];
+    if (!last || last.ts < cutoff24h) return;
+    const recent = samples.slice(-MAX_MEM_SAMPLES_PER_NODE).filter((s) => s.ts >= cutoff24h);
+    this.recent24h.set(nodeId, recent);
+    this.latest.set(nodeId, {
+      uuid: nodeId,
+      name: nodeId,
+      ts: last.ts,
+      steal_pct: last.st,
+      total_used_pct: last.cpu,
+      steal_of_active_pct: last.act,
+      boot_steal_pct: last.bst,
+      boot_steal_of_active_pct: last.bact,
+      cores: 0,
+      interval_sec: 0,
+      agent_version: "",
+    });
   }
 
-  private readSamplesFromFile(filePath: string, sinceMs: number): StoredSample[] {
+  private readSamplesFromFile(filePath: string, sinceMs: number): StoredSample[] | null {
     let content: string;
     try {
       content = fs.readFileSync(filePath, "utf8");
     } catch {
-      return [];
+      return null;
     }
     const out: StoredSample[] = [];
     for (const line of content.split("\n")) {
@@ -309,12 +297,36 @@ export class StealStore {
       bact: bootActivePct,
     };
 
+    const cutoff24h = nowMs - DAY_MS;
+    let list = this.recent24h.get(nodeId) ?? [];
+    if (!this.latest.has(nodeId)) {
+      if (this.diskOnlyNodes === null) {
+        return { ok: false, status: 503, error: "Node capacity unavailable" };
+      }
+      const reserved = this.diskOnlyNodes.has(nodeId);
+      const memoryFull = this.latest.size >= cfg.maxNodes;
+      const allSlotsUsed = this.latest.size + this.diskOnlyNodes.size >= cfg.maxNodes;
+      if (memoryFull || (!reserved && allSlotsUsed)) {
+        return { ok: false, status: 429, error: "Node capacity reached" };
+      }
+      if (reserved) {
+        const recent = this.readSamplesFromFile(this.historyFile(nodeId), cutoff24h);
+        if (recent === null) {
+          return { ok: false, status: 503, error: "Node history unavailable" };
+        }
+        list = recent;
+        this.diskOnlyNodes.delete(nodeId);
+      }
+    }
+
     this.latest.set(nodeId, snapshot);
     this.lastAcceptedAt.set(nodeId, nowMs);
 
-    const list = this.recent24h.get(nodeId) ?? [];
+    const prevLast = list.length > 0 ? list[list.length - 1] : null;
     list.push(sample);
-    const cutoff24h = nowMs - DAY_MS;
+    if (prevLast && sample.ts < prevLast.ts) {
+      list.sort((a, b) => a.ts - b.ts);
+    }
     while (list.length > 0 && list[0].ts < cutoff24h) {
       list.shift();
     }
@@ -416,7 +428,7 @@ export class StealStore {
     if (memCoversWindow) {
       raw = mem.filter((s) => s.ts >= sinceMs);
     } else if (this.writable) {
-      raw = this.readSamplesFromFile(this.historyFile(uuid), sinceMs);
+      raw = this.readSamplesFromFile(this.historyFile(uuid), sinceMs) ?? [];
     } else {
       raw = (mem ?? []).filter((s) => s.ts >= sinceMs);
     }
@@ -498,7 +510,7 @@ export class StealStore {
     };
   }
 
-  compact(retentionHours: number, nowMs = Date.now()): void {
+  compact(cfg: PluginConfig, nowMs = Date.now()): void {
     const cutoff24h = nowMs - DAY_MS;
     for (const [uuid, list] of this.recent24h.entries()) {
       const kept = list.filter((s) => s.ts >= cutoff24h);
@@ -509,10 +521,11 @@ export class StealStore {
       }
     }
 
-    const cutoffDisk = nowMs - retentionHours * HOUR_MS;
+    const cutoffDisk = nowMs - cfg.retentionHours * HOUR_MS;
     for (const [uuid, snap] of this.latest.entries()) {
       if (snap.ts < cutoffDisk) {
         this.latest.delete(uuid);
+        this.recent24h.delete(uuid);
         this.lastAcceptedAt.delete(uuid);
       }
     }
@@ -520,15 +533,25 @@ export class StealStore {
     if (!this.writable) return;
     let entries: string[];
     try {
-      entries = fs.readdirSync(this.historyDir);
-    } catch {
+      entries = fs.readdirSync(this.historyDir).sort();
+    } catch (err) {
+      // Do not admit new files when the number of retained nodes is unknown.
+      this.diskOnlyNodes = null;
+      console.error("[CPU-STEAL] Cannot list history directory:", err);
       return;
     }
+    this.diskOnlyNodes = new Set();
     for (const file of entries) {
       if (!file.endsWith(".jsonl")) continue;
       const nodeId = file.slice(0, -".jsonl".length);
+      if (!isValidNodeId(nodeId)) continue;
       const fullPath = path.join(this.historyDir, file);
       const kept = this.readSamplesFromFile(fullPath, cutoffDisk);
+      if (kept === null) {
+        // An unreadable history still occupies a slot and must not be deleted.
+        if (!this.latest.has(nodeId)) this.diskOnlyNodes.add(nodeId);
+        continue;
+      }
       const tmpPath = `${fullPath}.tmp`;
       try {
         if (kept.length === 0) {
@@ -536,11 +559,11 @@ export class StealStore {
           this.latest.delete(nodeId);
           this.recent24h.delete(nodeId);
           this.lastAcceptedAt.delete(nodeId);
-        } else {
-          const payload = kept.map((s) => JSON.stringify(s)).join("\n") + "\n";
-          fs.writeFileSync(tmpPath, payload, "utf8");
-          fs.renameSync(tmpPath, fullPath);
+          continue;
         }
+        const payload = kept.map((s) => JSON.stringify(s)).join("\n") + "\n";
+        fs.writeFileSync(tmpPath, payload, "utf8");
+        fs.renameSync(tmpPath, fullPath);
       } catch (err) {
         console.error(`[CPU-STEAL] Compaction failed for ${file}:`, err);
         try {
@@ -549,6 +572,12 @@ export class StealStore {
           // ignore
         }
       }
+
+      // Reuse the startup compaction scan, including when a legacy store exceeds the cap.
+      if (!this.latest.has(nodeId) && this.latest.size < cfg.maxNodes) {
+        this.restoreNode(nodeId, kept, cutoff24h);
+      }
+      if (!this.latest.has(nodeId)) this.diskOnlyNodes.add(nodeId);
     }
   }
 
@@ -561,11 +590,14 @@ export class StealStore {
     return {
       schemaVersion: 1,
       pluginVersion: PLUGIN_VERSION,
-      healthy: this.writable,
+      healthy: this.writable && this.diskOnlyNodes !== null,
       startedAt: this.startedAt,
       storageDir: this.storageDir,
       tokenConfigured: cfg.ingestToken.length > 0,
       trackedNodes: this.latest.size,
+      occupiedSlots: this.diskOnlyNodes === null ? null : this.latest.size + this.diskOnlyNodes.size,
+      maxNodes: cfg.maxNodes,
+      maxReportsPerSecond: cfg.maxReportsPerSecond,
       activeNodes,
       retentionHours: cfg.retentionHours,
       staleSeconds: cfg.staleSeconds,
